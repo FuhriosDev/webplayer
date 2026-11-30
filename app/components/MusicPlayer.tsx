@@ -94,35 +94,133 @@ export default function MusicPlayer({
   const queueControlRef = useRef<HTMLDivElement>(null);
   const queueButtonRef = useRef<HTMLButtonElement>(null);
   const playAttemptRef = useRef(0);
+  const retryCountRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bufferingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeSourceRef = useRef(src);
+  const userPausedRef = useRef(false);
 
-  const startPlayback = useCallback((audio: HTMLAudioElement, reload = false) => {
-    const attempt = ++playAttemptRef.current;
-    setPlaybackError(null);
-    if (reload) audio.load();
+  const startPlayback = useCallback(
+    (
+      audio: HTMLAudioElement,
+      reload = false,
+      preserveRetryCount = false
+    ) => {
+      const attempt = ++playAttemptRef.current;
+      if (!preserveRetryCount) retryCountRef.current = 0;
+      setPlaybackError(null);
+      if (reload) audio.load();
 
-    void audio.play().catch((error) => {
-      if (attempt !== playAttemptRef.current) return;
-      if (error instanceof DOMException && error.name === "AbortError") return;
+      void audio.play().catch((error: unknown) => {
+        if (attempt !== playAttemptRef.current) return;
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        if (
+          error instanceof DOMException &&
+          error.name === "NotSupportedError"
+        ) {
+          setPlaying(false);
+          setPlaybackError(
+            "This audio format is not supported by the browser. Try an MP3 or AAC/M4A version."
+          );
+          return;
+        }
 
-      setPlaying(false);
-      setPlaybackError(
-        error instanceof DOMException && error.name === "NotAllowedError"
-          ? "Playback was blocked by the browser. Press Play to continue."
-          : error instanceof DOMException && error.name === "NotSupportedError"
-            ? "This audio format is not supported by the browser."
+        setPlaying(false);
+        setPlaybackError(
+          error instanceof DOMException && error.name === "NotAllowedError"
+            ? "Playback was blocked by the browser. Press Play to continue."
             : "Playback failed. Press Play to try again."
-      );
-      console.error("Could not start playback:", error);
-    });
-  }, []);
+        );
+        console.error("Could not start playback:", error);
+      });
+    },
+    []
+  );
+
+  const recoverPlayback = useCallback(
+    (
+      audio: HTMLAudioElement,
+      retryLimit: number,
+      failureMessage: string
+    ) => {
+      if (userPausedRef.current) return;
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
+      bufferingTimerRef.current = null;
+
+      if (retryCountRef.current >= retryLimit) {
+        setPlaying(false);
+        setPlaybackError(failureMessage);
+        return;
+      }
+
+      retryCountRef.current += 1;
+      setPlaybackError("Connection interrupted. Reconnecting...");
+      const resumeAt = audio.currentTime;
+      const delay = 750 * retryCountRef.current;
+
+      retryTimerRef.current = setTimeout(() => {
+        retryTimerRef.current = null;
+        if (
+          userPausedRef.current ||
+          audioRef.current !== audio ||
+          activeSourceRef.current !== src
+        ) {
+          return;
+        }
+
+        const resumeAndPlay = () => {
+          if (userPausedRef.current) return;
+          if (resumeAt > 0 && resumeAt < audio.duration) {
+            audio.currentTime = resumeAt;
+          }
+          startPlayback(audio, false, true);
+        };
+
+        audio.addEventListener("loadedmetadata", resumeAndPlay, { once: true });
+        audio.load();
+      }, delay);
+    },
+    [src, startPlayback]
+  );
+
+  const handleBuffering = useCallback(
+    (event: React.SyntheticEvent<HTMLAudioElement>) => {
+      if (bufferingTimerRef.current) return;
+      const audio = event.currentTarget;
+      if (retryResetTimerRef.current) {
+        clearTimeout(retryResetTimerRef.current);
+        retryResetTimerRef.current = null;
+      }
+
+      bufferingTimerRef.current = setTimeout(() => {
+        bufferingTimerRef.current = null;
+        recoverPlayback(
+          audio,
+          2,
+          "The connection is too unstable to continue playback. Press Play to retry."
+        );
+      }, 12000);
+    },
+    [recoverPlayback]
+  );
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
 
-    startPlayback(audio, true);
+    activeSourceRef.current = src;
+    retryCountRef.current = 0;
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
+    if (retryResetTimerRef.current) clearTimeout(retryResetTimerRef.current);
+    startPlayback(audio);
     return () => {
       playAttemptRef.current += 1;
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
+      if (retryResetTimerRef.current) clearTimeout(retryResetTimerRef.current);
     };
   }, [src, playRequest, startPlayback]);
 
@@ -177,11 +275,17 @@ export default function MusicPlayer({
     if (!audio) return;
 
     if (playing && !audio.paused) {
+      userPausedRef.current = true;
       playAttemptRef.current += 1;
       audio.pause();
       return;
     }
 
+    userPausedRef.current = false;
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
+    if (retryResetTimerRef.current) clearTimeout(retryResetTimerRef.current);
+    retryCountRef.current = 0;
     const shouldReload =
       !audio.paused ||
       audio.ended ||
@@ -236,8 +340,19 @@ export default function MusicPlayer({
           )
         }
         onPlaying={() => {
+          userPausedRef.current = false;
           setPlaying(true);
           setPlaybackError(null);
+          if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+          if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
+          bufferingTimerRef.current = null;
+          if (retryResetTimerRef.current) {
+            clearTimeout(retryResetTimerRef.current);
+          }
+          retryResetTimerRef.current = setTimeout(() => {
+            retryCountRef.current = 0;
+            retryResetTimerRef.current = null;
+          }, 30000);
           if ("mediaSession" in navigator) {
             navigator.mediaSession.playbackState = "playing";
           }
@@ -248,7 +363,8 @@ export default function MusicPlayer({
             navigator.mediaSession.playbackState = "paused";
           }
         }}
-        onWaiting={() => setPlaying(false)}
+        onWaiting={handleBuffering}
+        onStalled={handleBuffering}
         onError={(event) => {
           const audioError = event.currentTarget.error;
           if (audioError?.code === MediaError.MEDIA_ERR_ABORTED) return;
@@ -264,15 +380,28 @@ export default function MusicPlayer({
             return;
           }
 
+          if (audioError?.code === MediaError.MEDIA_ERR_NETWORK) {
+            recoverPlayback(
+              event.currentTarget,
+              2,
+              "The network connection failed. Press Play to retry."
+            );
+            return;
+          }
+          if (audioError?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) {
+            recoverPlayback(
+              event.currentTarget,
+              1,
+              "This audio format is not supported by the browser. Try an MP3 or AAC/M4A version."
+            );
+            return;
+          }
+
           setPlaying(false);
           setPlaybackError(
-            audioError?.code === MediaError.MEDIA_ERR_NETWORK
-              ? "Network interruption. Press Play to retry."
-              : audioError?.code === MediaError.MEDIA_ERR_DECODE
-                ? "This audio file could not be decoded by the browser."
-                : audioError?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
-                  ? "This audio format is not supported by the browser."
-                  : "Playback failed. Press Play to try again."
+            audioError?.code === MediaError.MEDIA_ERR_DECODE
+              ? "This audio file could not be decoded by the browser. Try uploading a fresh copy."
+              : "Playback failed. Press Play to try again."
           );
           console.error("Audio playback failed:", audioError);
         }}
