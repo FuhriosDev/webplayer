@@ -102,8 +102,16 @@ export default function MusicPlayer({
 
     void audio.play().catch((error) => {
       if (attempt !== playAttemptRef.current) return;
+      if (error instanceof DOMException && error.name === "AbortError") return;
+
       setPlaying(false);
-      setPlaybackError("Playback failed. Press Play to try again.");
+      setPlaybackError(
+        error instanceof DOMException && error.name === "NotAllowedError"
+          ? "Playback was blocked by the browser. Press Play to continue."
+          : error instanceof DOMException && error.name === "NotSupportedError"
+            ? "This audio format is not supported by the browser."
+            : "Playback failed. Press Play to try again."
+      );
       console.error("Could not start playback:", error);
     });
   }, []);
@@ -203,7 +211,6 @@ export default function MusicPlayer({
   return (
     <footer className="fixed inset-x-0 bottom-0 z-50 border-t border-zinc-200/80 bg-zinc-50/95 text-zinc-900 shadow-[0_-8px_24px_rgba(0,0,0,0.06)] backdrop-blur dark:border-zinc-800/80 dark:bg-black/95 dark:text-zinc-100">
       <audio
-        key={playRequest}
         ref={audioRef}
         src={src}
         preload="metadata"
@@ -243,9 +250,31 @@ export default function MusicPlayer({
         }}
         onWaiting={() => setPlaying(false)}
         onError={(event) => {
+          const audioError = event.currentTarget.error;
+          if (audioError?.code === MediaError.MEDIA_ERR_ABORTED) return;
+
+          const expectedSource = new URL(
+            src,
+            window.location.href
+          ).href;
+          if (
+            event.currentTarget.currentSrc &&
+            event.currentTarget.currentSrc !== expectedSource
+          ) {
+            return;
+          }
+
           setPlaying(false);
-          setPlaybackError("Playback failed. Press Play to try again.");
-          console.error("Audio playback failed:", event.currentTarget.error);
+          setPlaybackError(
+            audioError?.code === MediaError.MEDIA_ERR_NETWORK
+              ? "Network interruption. Press Play to retry."
+              : audioError?.code === MediaError.MEDIA_ERR_DECODE
+                ? "This audio file could not be decoded by the browser."
+                : audioError?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
+                  ? "This audio format is not supported by the browser."
+                  : "Playback failed. Press Play to try again."
+          );
+          console.error("Audio playback failed:", audioError);
         }}
         onEnded={() => {
           setPlaying(false);
