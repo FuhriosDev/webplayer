@@ -4,6 +4,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useRef,
   useState,
   type Dispatch,
@@ -12,6 +13,7 @@ import {
 } from "react";
 import type { Playlist } from "@/lib/playlists";
 import type { Song } from "@/lib/song";
+import { clearLibraryCache, writeLibraryCache } from "@/lib/libraryCache";
 
 export type LibraryView = "songs" | "playlists";
 
@@ -37,18 +39,36 @@ export function LibraryStateProvider({ children }: { children: ReactNode }) {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [playlistsLoaded, setPlaylistsLoaded] = useState(false);
   const [libraryView, setLibraryView] = useState<LibraryView>("songs");
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const userIdRef = useRef<string | null>(null);
 
   const syncUser = useCallback((userId: string | null) => {
     if (userIdRef.current === userId) return false;
 
+    const previousUserId = userIdRef.current;
     userIdRef.current = userId;
+    setCurrentUserId(userId);
     setSongs([]);
     setSongsLoaded(false);
     setPlaylists([]);
     setPlaylistsLoaded(false);
+    if (previousUserId) {
+      void clearLibraryCache(previousUserId).catch((error: unknown) => {
+        console.warn("Could not clear the previous user's library cache:", error);
+      });
+    }
     return true;
   }, []);
+
+  useEffect(() => {
+    if (!currentUserId || !songsLoaded || !playlistsLoaded) return;
+
+    void writeLibraryCache(currentUserId, { songs, playlists }).catch(
+      (error: unknown) => {
+        console.warn("Could not save the library cache:", error);
+      }
+    );
+  }, [currentUserId, songs, songsLoaded, playlists, playlistsLoaded]);
 
   return (
     <LibraryStateContext.Provider

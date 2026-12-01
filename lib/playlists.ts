@@ -44,31 +44,37 @@ function toPlaylist(
   };
 }
 
-export async function fetchPlaylists(): Promise<Playlist[]> {
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
+export async function fetchPlaylists(
+  authenticatedUserId?: string
+): Promise<Playlist[]> {
+  let userId = authenticatedUserId;
+  if (!userId) {
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
 
-  if (authError) throw authError;
-  if (!user) throw new Error("Sign in to load your playlists.");
+    if (authError) throw authError;
+    if (!user) throw new Error("Sign in to load your playlists.");
+    userId = user.id;
+  }
 
-  const { data: ownedPlaylists, error: ownedError } = await supabase
-    .from("playlists")
-    .select("id, name, created_at, share_token, user_id")
-    .eq("user_id", user.id)
-    .order("created_at", { ascending: false });
+  const [ownedResult, savedResult] = await Promise.all([
+    supabase
+      .from("playlists")
+      .select("id, name, created_at, share_token, user_id")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("saved_playlists")
+      .select("playlist_id")
+      .eq("user_id", userId),
+  ]);
+  if (ownedResult.error) throw ownedResult.error;
+  if (savedResult.error) throw savedResult.error;
 
-  if (ownedError) throw ownedError;
-
-  const { data: savedRows, error: savedError } = await supabase
-    .from("saved_playlists")
-    .select("playlist_id")
-    .eq("user_id", user.id);
-
-  if (savedError) throw savedError;
-
-  const owned = ownedPlaylists ?? [];
+  const owned = ownedResult.data ?? [];
+  const savedRows = savedResult.data ?? [];
   const ownedIds = new Set(owned.map((playlist) => playlist.id));
   const savedIds = [
     ...new Set(

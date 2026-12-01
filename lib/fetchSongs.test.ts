@@ -47,6 +47,14 @@ function savedSongsQuery(result: unknown) {
   return query;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
 describe("song data loading errors", () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -74,11 +82,33 @@ describe("song data loading errors", () => {
       data: { user: { id: "user-1" } },
       error: null,
     });
-    mocks.from.mockReturnValueOnce(
-      ownedSongsQuery({ data: null, error: queryError })
-    );
+    mocks.from
+      .mockReturnValueOnce(ownedSongsQuery({ data: null, error: queryError }))
+      .mockReturnValueOnce(savedSongsQuery({ data: [], error: null }));
 
     await expect(fetchSongs()).rejects.toBe(queryError);
+  });
+
+  it("loads the owned and saved song lists concurrently for the supplied user", async () => {
+    const ownedResult = deferred<{ data: never[]; error: null }>();
+    const savedResult = deferred<{ data: never[]; error: null }>();
+    const ownedQuery = ownedSongsQuery(null);
+    const savedQuery = savedSongsQuery(null);
+    ownedQuery.order.mockReturnValue(ownedResult.promise);
+    savedQuery.eq.mockReturnValue(savedResult.promise);
+    mocks.from
+      .mockReturnValueOnce(ownedQuery)
+      .mockReturnValueOnce(savedQuery);
+
+    const loading = fetchSongs("user-1");
+
+    expect(mocks.getUser).not.toHaveBeenCalled();
+    expect(mocks.from).toHaveBeenNthCalledWith(1, "songs_meta");
+    expect(mocks.from).toHaveBeenNthCalledWith(2, "saved_songs");
+
+    ownedResult.resolve({ data: [], error: null });
+    savedResult.resolve({ data: [], error: null });
+    await expect(loading).resolves.toEqual([]);
   });
 
   it("propagates a saved-song query error instead of returning a partial library", async () => {

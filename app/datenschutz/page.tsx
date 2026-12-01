@@ -130,6 +130,16 @@ export default function PrivacyPolicyPage() {
           Seitenaufrufen bestehen bleibt. Dies dient der Konto- und
           Anwendungsfunktion.
         </p>
+        <p className="mt-3">
+          Für einen schnelleren Start speichert die Anwendung außerdem
+          Metadaten der Songbibliothek und Playlists im IndexedDB-Speicher des
+          Browsers. Der Cache ist der jeweiligen Supabase-Benutzer-ID
+          zugeordnet, wird bei Anmeldung mit Supabase aktualisiert und beim
+          Abmelden oder Wechsel des Kontos gelöscht. Audiodateien und
+          Authentifizierungsdaten werden nicht in diesem Cache gespeichert.
+          Wird der Browser-Speicher gelöscht oder ist IndexedDB nicht
+          verfügbar, lädt die Anwendung die Daten erneut von Supabase.
+        </p>
       </section>
 
       <section>

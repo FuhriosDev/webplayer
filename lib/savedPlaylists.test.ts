@@ -22,6 +22,14 @@ import {
   unsavePlaylist,
 } from "./playlists";
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
 describe("saved playlists", () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -124,6 +132,33 @@ describe("saved playlists", () => {
     expect(mocks.rpc).toHaveBeenCalledWith("get_public_profiles", {
       p_user_ids: ["user-1", "other-user"],
     });
+  });
+
+  it("loads owned and saved playlist references concurrently for the supplied user", async () => {
+    const ownedResult = deferred<{ data: never[]; error: null }>();
+    const savedResult = deferred<{ data: never[]; error: null }>();
+    const ownedQuery = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnValue(ownedResult.promise),
+    };
+    const savedQuery = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnValue(savedResult.promise),
+    };
+    mocks.from
+      .mockReturnValueOnce(ownedQuery)
+      .mockReturnValueOnce(savedQuery);
+
+    const loading = fetchPlaylists("user-1");
+
+    expect(mocks.getUser).not.toHaveBeenCalled();
+    expect(mocks.from).toHaveBeenNthCalledWith(1, "playlists");
+    expect(mocks.from).toHaveBeenNthCalledWith(2, "saved_playlists");
+
+    ownedResult.resolve({ data: [], error: null });
+    savedResult.resolve({ data: [], error: null });
+    await expect(loading).resolves.toEqual([]);
   });
 
   it("reports playlist owner and saved status", async () => {

@@ -98,8 +98,24 @@ export default function MusicPlayer({
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bufferingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingMetadataRetryRef = useRef<{
+    audio: HTMLAudioElement;
+    handler: () => void;
+  } | null>(null);
   const activeSourceRef = useRef(src);
+  const lastPlayRequestRef = useRef(playRequest);
   const userPausedRef = useRef(false);
+
+  const clearPendingMetadataRetry = useCallback(() => {
+    const pendingRetry = pendingMetadataRetryRef.current;
+    if (!pendingRetry) return;
+
+    pendingRetry.audio.removeEventListener(
+      "loadedmetadata",
+      pendingRetry.handler
+    );
+    pendingMetadataRetryRef.current = null;
+  }, []);
 
   const startPlayback = useCallback(
     (
@@ -107,35 +123,57 @@ export default function MusicPlayer({
       reload = false,
       preserveRetryCount = false
     ) => {
-      const attempt = ++playAttemptRef.current;
       if (!preserveRetryCount) retryCountRef.current = 0;
       setPlaybackError(null);
-      if (reload) audio.load();
 
-      void audio.play().catch((error: unknown) => {
-        if (attempt !== playAttemptRef.current) return;
-        if (error instanceof DOMException && error.name === "AbortError") return;
-        if (
-          error instanceof DOMException &&
-          error.name === "NotSupportedError"
-        ) {
+      function attemptPlay(
+        shouldReload: boolean,
+        canRetryUnsupported: boolean
+      ) {
+        const attempt = ++playAttemptRef.current;
+        if (shouldReload) audio.load();
+
+        void audio.play().catch((error: unknown) => {
+          if (attempt !== playAttemptRef.current) return;
+          if (error instanceof DOMException && error.name === "AbortError") {
+            return;
+          }
+          if (
+            error instanceof DOMException &&
+            error.name === "NotSupportedError"
+          ) {
+            if (retryTimerRef.current) return;
+            if (
+              canRetryUnsupported &&
+              retryCountRef.current < 1
+            ) {
+              retryCountRef.current += 1;
+              setPlaybackError("Connection interrupted. Retrying playback...");
+              attemptPlay(true, false);
+              return;
+            }
+
+            clearPendingMetadataRetry();
+            setPlaying(false);
+            setPlaybackError(
+              "This audio format is not supported by the browser. Try an MP3 or AAC/M4A version."
+            );
+            return;
+          }
+
           setPlaying(false);
           setPlaybackError(
-            "This audio format is not supported by the browser. Try an MP3 or AAC/M4A version."
+            error instanceof DOMException && error.name === "NotAllowedError"
+              ? "Playback was blocked by the browser. Press Play to continue."
+              : "Playback failed. Press Play to try again."
           );
-          return;
-        }
+          console.error("Could not start playback:", error);
+        });
+      }
 
-        setPlaying(false);
-        setPlaybackError(
-          error instanceof DOMException && error.name === "NotAllowedError"
-            ? "Playback was blocked by the browser. Press Play to continue."
-            : "Playback failed. Press Play to try again."
-        );
-        console.error("Could not start playback:", error);
-      });
+      attemptPlay(reload, !preserveRetryCount);
     },
-    []
+    [clearPendingMetadataRetry]
   );
 
   const recoverPlayback = useCallback(
@@ -146,14 +184,17 @@ export default function MusicPlayer({
     ) => {
       if (userPausedRef.current) return;
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
       if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
       bufferingTimerRef.current = null;
-
       if (retryCountRef.current >= retryLimit) {
+        clearPendingMetadataRetry();
         setPlaying(false);
         setPlaybackError(failureMessage);
         return;
       }
+
+      clearPendingMetadataRetry();
 
       retryCountRef.current += 1;
       setPlaybackError("Connection interrupted. Reconnecting...");
@@ -171,18 +212,28 @@ export default function MusicPlayer({
         }
 
         const resumeAndPlay = () => {
+          if (pendingMetadataRetryRef.current?.handler === resumeAndPlay) {
+            pendingMetadataRetryRef.current = null;
+          }
           if (userPausedRef.current) return;
+          if (audioRef.current !== audio || activeSourceRef.current !== src) {
+            return;
+          }
           if (resumeAt > 0 && resumeAt < audio.duration) {
             audio.currentTime = resumeAt;
           }
           startPlayback(audio, false, true);
         };
 
+        pendingMetadataRetryRef.current = {
+          audio,
+          handler: resumeAndPlay,
+        };
         audio.addEventListener("loadedmetadata", resumeAndPlay, { once: true });
         audio.load();
       }, delay);
     },
-    [src, startPlayback]
+    [clearPendingMetadataRetry, src, startPlayback]
   );
 
   const handleBuffering = useCallback(
@@ -210,19 +261,30 @@ export default function MusicPlayer({
     const audio = audioRef.current;
     if (!audio) return;
 
+    const sourceChanged = activeSourceRef.current !== src;
+    const requestChanged = lastPlayRequestRef.current !== playRequest;
     activeSourceRef.current = src;
+    lastPlayRequestRef.current = playRequest;
     retryCountRef.current = 0;
+    clearPendingMetadataRetry();
     if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = null;
     if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
+    bufferingTimerRef.current = null;
     if (retryResetTimerRef.current) clearTimeout(retryResetTimerRef.current);
-    startPlayback(audio);
+    retryResetTimerRef.current = null;
+    startPlayback(audio, !sourceChanged && requestChanged);
     return () => {
       playAttemptRef.current += 1;
+      clearPendingMetadataRetry();
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
       if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
+      bufferingTimerRef.current = null;
       if (retryResetTimerRef.current) clearTimeout(retryResetTimerRef.current);
+      retryResetTimerRef.current = null;
     };
-  }, [src, playRequest, startPlayback]);
+  }, [src, playRequest, startPlayback, clearPendingMetadataRetry]);
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.volume = volume;
@@ -277,14 +339,25 @@ export default function MusicPlayer({
     if (playing && !audio.paused) {
       userPausedRef.current = true;
       playAttemptRef.current += 1;
+      clearPendingMetadataRetry();
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+      if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
+      bufferingTimerRef.current = null;
+      if (retryResetTimerRef.current) clearTimeout(retryResetTimerRef.current);
+      retryResetTimerRef.current = null;
       audio.pause();
       return;
     }
 
     userPausedRef.current = false;
+    clearPendingMetadataRetry();
     if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = null;
     if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
+    bufferingTimerRef.current = null;
     if (retryResetTimerRef.current) clearTimeout(retryResetTimerRef.current);
+    retryResetTimerRef.current = null;
     retryCountRef.current = 0;
     const shouldReload =
       !audio.paused ||
@@ -344,8 +417,10 @@ export default function MusicPlayer({
           setPlaying(true);
           setPlaybackError(null);
           if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
           if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
           bufferingTimerRef.current = null;
+          clearPendingMetadataRetry();
           if (retryResetTimerRef.current) {
             clearTimeout(retryResetTimerRef.current);
           }
@@ -397,6 +472,7 @@ export default function MusicPlayer({
             return;
           }
 
+          clearPendingMetadataRetry();
           setPlaying(false);
           setPlaybackError(
             audioError?.code === MediaError.MEDIA_ERR_DECODE
@@ -414,7 +490,7 @@ export default function MusicPlayer({
         }}
       />
 
-      <div className="mx-auto grid w-full max-w-7xl grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_auto_auto] items-center gap-x-3 gap-y-2 px-3 py-2 sm:grid-cols-[minmax(0,1fr)_minmax(18rem,1.5fr)_minmax(0,1fr)] sm:grid-rows-[auto_auto] sm:gap-x-6 sm:gap-y-2 sm:px-6 sm:py-3">
+      <div className="mx-auto grid w-full max-w-7xl grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_auto_auto] items-center gap-x-3 gap-y-2 px-3 pt-2 pb-5 sm:grid-cols-[minmax(0,1fr)_minmax(18rem,1.5fr)_minmax(0,1fr)] sm:grid-rows-[auto_auto] sm:gap-x-6 sm:gap-y-2 sm:px-6 sm:py-3">
         <div className="col-start-1 row-start-1 min-w-0">
           <p
             className="truncate text-sm font-semibold"

@@ -9,6 +9,7 @@ import PlaylistPanel from "./components/PlaylistPanel";
 import { fetchPlaylists } from "@/lib/playlists";
 import type { Song } from "@/lib/song";
 import type { Session } from "@supabase/supabase-js";
+import { readLibraryCache } from "@/lib/libraryCache";
 import { useAuthSession } from "@/app/hooks/useAuthSession";
 import { getErrorMessage } from "@/lib/errorMessage";
 import { useLibraryState } from "@/app/providers/LibraryStateProvider";
@@ -28,58 +29,105 @@ export default function Home() {
     playlistsLoaded,
     setPlaylists,
     setPlaylistsLoaded,
+    syncUser,
   } = library;
 
   const sessionUserIdRef = useRef<string | null>(null);
+  const libraryLoadStatusRef = useRef({
+    userId: null as string | null,
+    songs: false,
+    playlists: false,
+  });
   const handleSessionChange = useCallback((session: Session | null) => {
     const nextUserId = session?.user.id ?? null;
     if (sessionUserIdRef.current === nextUserId) return;
     sessionUserIdRef.current = nextUserId;
+    libraryLoadStatusRef.current = {
+      userId: null,
+      songs: false,
+      playlists: false,
+    };
+    syncUser(nextUserId);
 
     setSongsError(null);
     setPlaylistsError(null);
-  }, []);
+  }, [syncUser]);
   const session = useAuthSession(handleSessionChange);
   const user = session?.user ?? null;
 
   useEffect(() => {
-    if (!user?.id) return;
+    libraryLoadStatusRef.current = {
+      userId: user?.id ?? null,
+      songs: songsLoaded,
+      playlists: playlistsLoaded,
+    };
+  }, [user?.id, songsLoaded, playlistsLoaded]);
+
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId) return;
+
+    const loadStatus = libraryLoadStatusRef.current;
+    const sameUser = loadStatus.userId === userId;
+    const shouldLoadSongs = !sameUser || !loadStatus.songs;
+    const shouldLoadPlaylists = !sameUser || !loadStatus.playlists;
+    if (!shouldLoadSongs && !shouldLoadPlaylists) return;
 
     let cancelled = false;
-    if (!songsLoaded) {
-      const loadSongs = async () => {
-        try {
-          const loadedSongs = await fetchSongs();
-          if (cancelled) return;
+    let songsLoadedFromNetwork = sameUser && loadStatus.songs;
+    let playlistsLoadedFromNetwork = sameUser && loadStatus.playlists;
+    const isCurrentUser = () =>
+      !cancelled && sessionUserIdRef.current === userId;
+
+    void readLibraryCache(userId)
+      .then((cached) => {
+        if (!cached || !isCurrentUser()) return;
+
+        if (!songsLoadedFromNetwork) {
+          setSongs(cached.songs);
+        }
+        if (!playlistsLoadedFromNetwork) {
+          setPlaylists(cached.playlists);
+        }
+      })
+      .catch((error: unknown) => {
+        if (isCurrentUser()) {
+          console.warn("Could not read the cached library:", error);
+        }
+      });
+
+    if (shouldLoadSongs) {
+      void fetchSongs(userId).then(
+        (loadedSongs) => {
+          songsLoadedFromNetwork = true;
+          if (!isCurrentUser()) return;
+
           setSongs(loadedSongs);
           setSongsLoaded(true);
           setSongsError(null);
-        } catch (error) {
-          if (!cancelled) {
-            setSongsError(getErrorMessage(error, "Could not load songs."));
-          }
+        },
+        (error: unknown) => {
+          if (!isCurrentUser()) return;
+          setSongsError(getErrorMessage(error, "Could not load songs."));
         }
-      };
-      void loadSongs();
+      );
     }
 
-    if (!playlistsLoaded) {
-      const loadPlaylists = async () => {
-        try {
-          const loadedPlaylists = await fetchPlaylists();
-          if (cancelled) return;
+    if (shouldLoadPlaylists) {
+      void fetchPlaylists(userId).then(
+        (loadedPlaylists) => {
+          playlistsLoadedFromNetwork = true;
+          if (!isCurrentUser()) return;
+
           setPlaylists(loadedPlaylists);
           setPlaylistsLoaded(true);
           setPlaylistsError(null);
-        } catch (error) {
-          if (!cancelled) {
-            setPlaylistsError(
-              getErrorMessage(error, "Could not load playlists.")
-            );
-          }
+        },
+        (error: unknown) => {
+          if (!isCurrentUser()) return;
+          setPlaylistsError(getErrorMessage(error, "Could not load playlists."));
         }
-      };
-      void loadPlaylists();
+      );
     }
 
     return () => {
@@ -87,17 +135,15 @@ export default function Home() {
     };
   }, [
     user?.id,
-    songsLoaded,
     setSongs,
     setSongsLoaded,
-    playlistsLoaded,
     setPlaylists,
     setPlaylistsLoaded,
   ]);
 
   const refreshSongs = async () => {
     try {
-      setSongs(await fetchSongs());
+      setSongs(await fetchSongs(user?.id));
       setSongsLoaded(true);
       setSongsError(null);
     } catch (error) {
